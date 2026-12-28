@@ -45,7 +45,8 @@ a jedním výběrem je otevírá v aplikaci příslušné služby.
 - Seznam Chci vidět, skrývání zhlédnutých a nezajímavých titulů
 - Přímé otevření titulu v aplikaci služby (Android)
 - Vlastní služby přidané názvem a webovou adresou (*Nastavení → Služby*); filmy ze serveru
-  Jellyfin, sbírek na archive.org a seznamů M3U se zobrazí a přehrají přímo ve Videotéce, ostatní adresy se otevřou jako odkaz
+  Jellyfin, sbírek na archive.org a seznamů M3U se zobrazí v kategoriích, hledání i detailu
+  a přehrají přímo ve Videotéce, ostatní adresy se otevřou jako odkaz
 - Spárování telefonu s televizí a posílání titulů do televize
 - Automatické aktualizace
 

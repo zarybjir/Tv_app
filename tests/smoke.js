@@ -92,7 +92,9 @@ async function mockOwn(page, video) {
     if (u.pathname === '/film.webm' || u.pathname.includes('/stream')) return r.fulfill({ contentType: 'video/webm', headers: cors, body: video });
     if (!auth.includes('Token="tok"')) return json(r, {}, 401);
     const at = +u.searchParams.get('startIndex');
-    if (u.pathname === '/Items') return json(r, { TotalRecordCount: 50, Items: [...Array(Math.min(40, 50 - at)).keys()].map((i) => ({ Id: 'm' + (at + i), Name: 'Domácí film ' + (at + i), ProductionYear: 2001, ImageTags: { Primary: 'x' } })) });
+    const sq = u.searchParams.get('searchTerm');
+    if (u.pathname === '/Items' && sq) return json(r, { TotalRecordCount: 1, Items: /dom|maj/i.test(sq) ? [{ Id: 'm7', Name: 'Domácí film 7', ProductionYear: 2001 }, { Id: 'm99', Name: 'Poslední maják', ProductionYear: 2021 }].filter((x) => (/maj/i.test(sq) ? x.Id === 'm99' : x.Id === 'm7')) : [] });
+    if (u.pathname === '/Items') return json(r, { TotalRecordCount: 50, Items: [...Array(Math.min(40, 50 - at)).keys()].map((i) => ({ Id: 'm' + (at + i), Name: 'Domácí film ' + (at + i), ProductionYear: 2001, ImageTags: { Primary: 'x' }, ProviderIds: at + i === 0 ? { Tmdb: '5555' } : {} })) });
     if (u.pathname.endsWith('/PlaybackInfo')) return json(r, { MediaSources: [u.pathname.includes('/m1/') ? { Id: 's', TranscodingUrl: '/film.webm?prevod=1' } : { Id: 's', SupportsDirectPlay: true }] });
     return json(r, {}, 404);
   });
@@ -285,6 +287,31 @@ async function tv(browser, base, video) {
   await page.keyboard.press('Escape');
   await select(page, 'nav-home');
   await page.waitForTimeout(500);
+  // tituly služby v seznamech aplikace: m0 je v TMDB 5555 (Drama, Krimi) a jinde není k dispozici
+  await page.waitForTimeout(1000);
+  const inRow = (name) => page.evaluate((n) => { const c = document.querySelector('#screen-home .row[data-row="' + n + '"] .card[data-key="movie:5555"]'); return c && (c.querySelector('.badge') || {}).textContent; }, name);
+  check('titul služby je v kategorii s odznakem', await inRow('Krimi') === 'KI' && await inRow('Komedie') === null, [await inRow('Krimi'), await inRow('Komedie')]);
+  await page.evaluate(() => document.querySelector('#screen-home .row[data-row="Krimi"] .card[data-key="movie:5555"]')._select());
+  await page.waitForTimeout(800);
+  await select(page, 'd-play-' + sid);
+  await page.waitForTimeout(600);
+  check('detail: titul služby se přehrává v aplikaci', ((await vid()) || { src: '' }).src.includes('/Videos/m0/stream') && await active(page) === 'screen-detail', await vid());
+  await page.keyboard.press('Escape');
+  await select(page, 'nav-home');
+  await page.waitForTimeout(500);
+  // titul mimo předem načtenou část se dohledá při otevření detailu
+  await page.evaluate(() => document.querySelector('#screen-home .card[data-key="movie:0"]')._select());
+  await page.waitForTimeout(900);
+  check('detail: titul se ve službě dohledá', await page.evaluate((f) => !!document.querySelector('#screen-detail [data-fid="' + f + '"]'), 'd-play-' + sid));
+  await select(page, 'nav-home');
+  await page.waitForTimeout(400);
+  await select(page, 'nav-search');
+  await page.waitForTimeout(300);
+  for (const k of ['k3', 'k14', 'k12']) await select(page, k); // DOM
+  await page.waitForTimeout(1300);
+  check('hledání: titul, který TMDB nezná', await page.evaluate((f) => !!document.querySelector('#screen-search [data-fid="' + f + '"]'), sid + '-m7'));
+  await select(page, 'nav-home');
+  await page.waitForTimeout(400);
   await addOwn(page, 'Archiv', 'archive.org');
   await page.evaluate(() => document.querySelector('.row[data-row="Archiv"] .card')._select());
   await page.waitForTimeout(700);
