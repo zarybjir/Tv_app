@@ -2600,17 +2600,33 @@
           ])
         ]));
       });
+      var scanning = false;
       ownServices().forEach(function (s) {
         var st = svcSettings(s), d = detectedApp(s);
         add(scard([h('span', { class: 'sdot', style: 'background:' + s.colors[0] }), h('span', { class: 'stname', text: s.name })], s.web + (s.src.kind ? ' · filmy v aplikaci' : ' · jen odkaz'), [
           sline(null, [
             WEB ? null : sbtn('set-app-' + s.id, 'Aplikace: ' + (st.appId ? (st.appName || st.appId) : d ? d.name : 'prohlížeč'), function () { go('picker', { service: s }); }),
             sbtn('set-test-' + s.id, 'Vyzkoušet', function () { launchService(s); }),
+            !s.src.kind || s.src.kind === 'web' ? sbtn('set-scan-' + s.id, 'Projít web', function () {
+              if (scanning) return;
+              scanning = true;
+              toast('Procházení webu služby ' + s.name + '…');
+              crawlWeb(s.web, true).then(function (list) {
+                scanning = false;
+                settings._own.forEach(function (o) { if (o.id === s.id && list.length) o.kind = 'web'; });
+                save('settings', settings);
+                toast(list.length ? 'Nalezeno: ' + titulu(list.length) : 'Na webu nejsou volně přehratelná videa.');
+                if (currentScreen === screens.settings) refreshSettings('set-scan-' + s.id);
+                if (list.length) indexOwn();
+              }).catch(function (e) { scanning = false; toast(e.message); });
+            }) : null,
             sbtn('set-del-' + s.id, 'Odebrat', function () {
               settings._own = settings._own.filter(function (o) { return o.id !== s.id; });
               delete settings[s.id];
               delete ownIdx[s.id];
               save('ownidx', ownIdx);
+              delete webCache[s.web];
+              save('ownweb', webCache);
               save('settings', settings);
               toast('Odebráno: ' + s.name);
               refreshSettings('set-own-add');
@@ -2627,17 +2643,17 @@
       var ownUser = ownInput('set-own-user', 'Uživatel (jen Jellyfin)', 100), ownPass = ownInput('set-own-pass', 'Heslo (jen Jellyfin)', 200);
       ownPass.type = 'password';
       var ownBusy = false;
-      add(scard('Vlastní služba', 'Filmy se načtou ze serveru Jellyfin, ze sbírky na archive.org a ze seznamu videí M3U. Jiná adresa se přidá jako odkaz.', [ownName, ownAddr, ownUser, ownPass, sline(null, [sbtn('set-own-add', 'Přidat službu', function () {
+      add(scard('Vlastní služba', 'Filmy se načtou ze serveru Jellyfin, ze sbírky na archive.org a ze seznamu videí M3U. U jiné adresy se projde web služby; když na něm nejsou volně přehratelná videa, přidá se jako odkaz.', [ownName, ownAddr, ownUser, ownPass, sline(null, [sbtn('set-own-add', 'Přidat službu', function () {
         var name = ownName.value.trim(), url = ownUrl(ownAddr.value);
         if (!name || !url) { toast(name ? 'Webová adresa není platná.' : 'Je potřeba vyplnit název.'); return; }
         if (ownBusy) return;
         ownBusy = true;
-        toast('Zjišťování nabídky…');
+        toast('Zjišťování nabídky, může trvat až minutu…');
         detectOwn(url, ownUser.value.trim(), ownPass.value).then(function (src) {
           var list = settings._own || [], t = Date.now();
           settings._own = list.concat([Object.assign({ id: 'own' + t, name: name, url: url, color: list.length }, src)]);
           save('settings', settings);
-          toast('Přidáno: ' + name + (src.kind ? '' : ' · jen odkaz, služba nabídku nezpřístupňuje'));
+          toast('Přidáno: ' + name + (src.kind ? '' : ' · jen odkaz, volně přehratelná videa nebyla nalezena'));
           if (currentScreen === screens.settings) refreshSettings('set-test-own' + t);
           if (src.kind) indexOwn();
         }).catch(function (e) { ownBusy = false; toast(e.message); });
@@ -2763,7 +2779,7 @@
 
   // ------------------------------------------------------------------ VLASTNÍ SLUŽBY S NABÍDKOU
   // Služba, která svou nabídku sama zpřístupňuje, se pozná při přidání (`kind`):
-  // jf = server Jellyfin, ia = sbírka na archive.org, m3u = seznam videí. Ostatní zůstanou odkazem.
+  // jf = server Jellyfin, ia = sbírka na archive.org, m3u = seznam videí, web = videa nalezená na stránkách služby. Ostatní zůstanou odkazem.
   var OWN_PAGE = 40;
   function ownFetch(url, opts, asText) {
     return new Promise(function (ok, fail) {
@@ -2796,6 +2812,147 @@
     });
     return out;
   }
+  // ----- procházení webu služby: jen videa, která stránky samy uvádějí jako volně dostupný soubor
+  // (značka video, údaje schema.org, mapa webu, RSS). Respektuje robots.txt, vložené přehrávače nerozebírá.
+  var CRAWL_PAGES = 60;
+  var webCache = load('ownweb', {});     // { adresa: { t, list: [{ id, title, year, img, url, page }] } }
+  function absUrl(u, base) {
+    try { var x = new URL(u, base); return u && /^https?:$/.test(x.protocol) ? x.href : null; } catch (e) { return null; }
+  }
+  // adresa videa bez proměnlivých parametrů, rozlišená stránkou, na které je
+  function videoId(src, page) { return src.split('?')[0] + '|' + (page || src); }
+  // vrátí funkci, která řekne, jestli robots.txt cestu povoluje
+  function robotsRules(text) {
+    var rules = [], mine = false, inRules = true;
+    text.split(/\r?\n/).forEach(function (l) {
+      var m = /^\s*([\w-]+)\s*:\s*([^#]*)/.exec(l);
+      if (!m) return;
+      var k = m[1].toLowerCase(), v = m[2].trim();
+      if (k === 'user-agent') { if (inRules) mine = false; inRules = false; if (v === '*') mine = true; return; }
+      if (k !== 'allow' && k !== 'disallow') return;
+      inRules = true;
+      if (mine && v) rules.push({ ok: k === 'allow', n: v.length,
+        re: new RegExp('^' + v.replace(/[.+?^{}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\$(?!$)/g, '\\$')) });
+    });
+    return function (url) {
+      var x = new URL(url), hit = null;
+      rules.forEach(function (q) { if (q.re.test(x.pathname + x.search) && (!hit || q.n > hit.n || (q.n === hit.n && q.ok))) hit = q; });
+      return !hit || hit.ok;
+    };
+  }
+  function firstOf(v) { v = Array.isArray(v) ? v[0] : v; return v && typeof v === 'object' ? v.url || v.contentUrl || v['@id'] : v; }
+  // videa na jedné stránce
+  function pageVideos(doc, url) {
+    var out = [], paid = false;
+    var meta = function (n) { var e = doc.querySelector('meta[property="' + n + '"],meta[name="' + n + '"]'); return e ? e.getAttribute('content') : ''; };
+    var add = function (src, title, year, img) {
+      src = absUrl(src, url);
+      if (!src || !title || out.some(function (x) { return x.url === src; })) return;
+      out.push({ id: videoId(src, url), title: String(title).trim(), year: parseInt(year, 10) || null, img: absUrl(img, url), url: src, page: url });
+    };
+    var walk = function (n, film) {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) { n.forEach(function (x) { walk(x, film); }); return; }
+      var type = [].concat(n['@type'] || []);
+      if (/^false$/i.test(String(n.isAccessibleForFree)) || n.requiresSubscription) { paid = true; return; }
+      if (type.indexOf('Movie') >= 0) film = n;
+      if (type.indexOf('VideoObject') >= 0 && n.contentUrl) {
+        var f = film || n;
+        add(firstOf(n.contentUrl), f.name || n.name, f.dateCreated || (film && f.datePublished), firstOf(f.image) || firstOf(n.thumbnailUrl));
+      }
+      Object.keys(n).forEach(function (k) { if (k !== 'trailer') walk(n[k], film); });
+    };
+    Array.prototype.forEach.call(doc.querySelectorAll('script[type="application/ld+json"]'), function (e) {
+      try { walk(JSON.parse(e.textContent), null); } catch (x) { /* vadná data stránky */ }
+    });
+    if (paid) return [];
+    if (!out.length) {
+      var h1 = doc.querySelector('h1'), title = (h1 && h1.textContent.trim()) || meta('og:title') || doc.title;
+      var y = /[(\[](\d{4})[)\]]/.exec(title + ' ' + doc.title), img = meta('og:image');
+      var v = doc.querySelector('video[src]') || doc.querySelector('video source[src]');
+      if (v) add(v.getAttribute('src'), title, y && y[1], img);
+      else if (/\.(mp4|webm|m3u8)(\?|$)/i.test(meta('og:video'))) add(meta('og:video'), title, y && y[1], img);
+    }
+    return out;
+  }
+  // mapa webu nebo RSS: { videos, pages, maps }
+  function feedVideos(text, url) {
+    var x = new DOMParser().parseFromString(text, 'text/xml');
+    var res = { videos: [], pages: [], maps: [] };
+    var all = function (el, tag) { return Array.prototype.slice.call(el.getElementsByTagName(tag)); };
+    var txt = function (el, tag) { var e = all(el, tag)[0]; return e ? e.textContent.trim() : ''; };
+    var add = function (src, title, img, page) {
+      src = absUrl(src, url);
+      if (src && title) { page = absUrl(page, url); res.videos.push({ id: videoId(src, page), title: title, year: null, img: absUrl(img, url), url: src, page: page }); }
+    };
+    all(x, 'sitemap').forEach(function (e) { res.maps.push(txt(e, 'loc')); });
+    all(x, 'url').forEach(function (e) {
+      var loc = txt(e, 'loc'), vids = all(e, 'video:video');
+      vids.forEach(function (v) {
+        if (/^yes$/i.test(txt(v, 'video:requires_subscription'))) return;
+        add(txt(v, 'video:content_loc'), txt(v, 'video:title'), txt(v, 'video:thumbnail_loc'), loc);
+      });
+      if (loc && !vids.length) res.pages.push(loc);
+    });
+    all(x, 'item').forEach(function (e) {
+      var m = all(e, 'enclosure').concat(all(e, 'media:content')).filter(function (n) { return /^video\//.test(n.getAttribute('type') || ''); })[0];
+      var th = all(e, 'media:thumbnail')[0];
+      if (m) add(m.getAttribute('url'), txt(e, 'title'), th && th.getAttribute('url'), txt(e, 'link'));
+    });
+    return res;
+  }
+  function crawlWeb(start, fresh) {
+    var c = webCache[start];
+    if (c && !fresh && Date.now() - c.t < 12 * 3600 * 1000) return Promise.resolve(c.list);
+    var origin = new URL(start).origin, until = Date.now() + 45000;
+    var allowed = null, queue = [], seen = {}, found = [], ids = {};
+    var take = function (list) { list.forEach(function (v) { if (!ids[v.id] && found.length < 200) { ids[v.id] = 1; found.push(v); } }); };
+    var push = function (u) {
+      u = absUrl(u, start);
+      u = u && u.split('#')[0];
+      if (!u || seen[u] || new URL(u).origin !== origin || /\.(jpe?g|png|gif|svg|webp|css|js|pdf|zip|xml|mp4|webm)(\?|$)/i.test(u) || !allowed(u)) return;
+      seen[u] = 1;
+      queue.push(u);
+    };
+    var feed = function (u, deep) {
+      u = absUrl(u, start);
+      if (!u || !allowed(u)) return Promise.resolve();
+      return ownFetch(u, null, true).then(function (t) {
+        var f = feedVideos(t, u);
+        take(f.videos);
+        f.pages.slice(0, 300).forEach(push);
+        return deep ? Promise.all(f.maps.slice(0, 3).map(function (m) { return feed(m, false); })) : null;
+      }).catch(function () {});
+    };
+    var read = function (u, links) {
+      return ownFetch(u, null, true).then(function (t) {
+        var doc = new DOMParser().parseFromString(t, 'text/html');
+        take(pageVideos(doc, u));
+        if (!links) return null;
+        // odkazy s obrázkem bývají plakáty titulů, proto jdou první
+        var a = Array.prototype.slice.call(doc.querySelectorAll('a[href]'));
+        a.filter(function (e) { return e.querySelector('img'); }).concat(a).forEach(function (e) { push(absUrl(e.getAttribute('href'), u)); });
+        var rss = doc.querySelector('link[rel="alternate"][type="application/rss+xml"]');
+        return rss ? feed(absUrl(rss.getAttribute('href'), u), false) : null;
+      });
+    };
+    return ownFetch(origin + '/robots.txt', null, true).catch(function () { return ''; }).then(function (robots) {
+      allowed = robotsRules(robots);
+      if (!allowed(start)) return null;
+      seen[start.split('#')[0]] = 1;
+      var map = /^\s*sitemap\s*:\s*(\S+)/im.exec(robots);
+      return read(start, true).then(function () { return feed(map ? map[1] : origin + '/sitemap.xml', true); });
+    }).then(function () {
+      return Promise.all(queue.slice(0, CRAWL_PAGES).map(function (u) {
+        return enqueue(function () { return Date.now() < until ? read(u, false) : Promise.resolve(); }).catch(function () {});
+      }));
+    }).then(function () {
+      if (!found.length && c) return c.list; // web zrovna nic nevrátil, platí poslední známá nabídka
+      if (found.length) { webCache[start] = { t: Date.now(), list: found }; save('ownweb', webCache); }
+      return found;
+    }, function (e) { if (c) return c.list; throw e; });
+  }
+
   // vrátí údaje k uložení ({ kind, … }), {} pro pouhý odkaz; chyba = službu nelze přidat
   function detectOwn(url, user, pass) {
     var ia = /^https?:\/\/(?:www\.)?archive\.org\/?(?:details\/([\w.-]+))?/i.exec(url);
@@ -2810,7 +2967,7 @@
     }
     var base = url.replace(/[?#].*$/, '').replace(/\/web(\/.*)?$/, '').replace(/\/+$/, '');
     return ownFetch(base + '/System/Info/Public').then(function (j) { return !!j && /jellyfin/i.test(j.ProductName || ''); }, function () { return false; }).then(function (jf) {
-      if (!jf) return {};
+      if (!jf) return crawlWeb(url).then(function (list) { return list.length ? { kind: 'web' } : {}; }, function () { return {}; });
       if (!user) throw new Error('Pro server Jellyfin je potřeba vyplnit uživatele a heslo.');
       return ownFetch(base + '/Users/AuthenticateByName', { method: 'POST', headers: jfHeaders(), body: JSON.stringify({ Username: user, Pw: pass }) })
         .then(function (a) { return { kind: 'jf', base: base, token: a.AccessToken, uid: a.User.Id }; });
@@ -2819,6 +2976,14 @@
   // stránka nabídky: { items: [{ id, title, year, img, url }], more }
   var m3uCache = {};
   function ownPage(o, page, q) {
+    return ownPageNow(o, page, q).catch(function (e) {
+      // výpadek služby: ukaž tituly, které z ní aplikace zná
+      var k = ownIdx[o.id] || {}, list = Object.keys(k).map(function (id) { return k[id].it; });
+      if (page > 1 || q || !list.length) throw e;
+      return { items: list, more: false };
+    });
+  }
+  function ownPageNow(o, page, q) {
     var from = (page - 1) * OWN_PAGE;
     if (o.kind === 'jf') {
       return ownFetch(o.base + '/Items?userId=' + o.uid + '&recursive=true&includeItemTypes=Movie&sortBy=DateCreated&sortOrder=Descending&fields=ProviderIds&limit=' + OWN_PAGE + '&startIndex=' + from + (q ? '&searchTerm=' + encodeURIComponent(q) : ''),
@@ -2838,7 +3003,7 @@
       });
     }
     var c = m3uCache[o.url];
-    return (c && Date.now() - c.t < 3600 * 1000 ? Promise.resolve(c.list) : ownFetch(o.url, null, true).then(function (t) {
+    return (o.kind === 'web' ? crawlWeb(o.url) : c && Date.now() - c.t < 3600 * 1000 ? Promise.resolve(c.list) : ownFetch(o.url, null, true).then(function (t) {
       m3uCache[o.url] = { t: Date.now(), list: parseM3u(t, o.url) };
       return m3uCache[o.url].list;
     })).then(function (all) {
@@ -2847,6 +3012,13 @@
     });
   }
   function ownVideoUrl(o, it) {
+    if (o.kind === 'web' && it.page) {
+      // adresa videa mohla mezitím vypršet, stránka má aktuální
+      return ownFetch(it.page, null, true).then(function (t) {
+        var list = pageVideos(new DOMParser().parseFromString(t, 'text/html'), it.page);
+        return (list.filter(function (x) { return x.id === it.id; })[0] || list[0] || it).url;
+      }).catch(function () { return it.url; });
+    }
     if (it.url) return Promise.resolve(it.url);
     if (o.kind === 'ia') {
       return ownFetch('https://archive.org/metadata/' + it.id).then(function (j) {

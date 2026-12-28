@@ -81,7 +81,7 @@ async function mockOwn(page, video) {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
   const json = (r, body, status) => r.fulfill({ status: status || 200, headers: cors, json: body });
   await page.route('http://192.168.1.10:8096/**', (r) => { const u = r.request().url(); return r.fulfill(u.includes('System') ? { status: 404, headers: cors, body: '' } : { body: '' }); });
-  await page.route('https://sluzba.example/pokus**', (r) => r.fulfill({ status: 404, headers: cors, body: '' }));
+  await page.route('https://sluzba.example/**', (r) => r.fulfill({ status: 404, headers: cors, body: '' }));
   await page.route('https://kino.example/**', (r) => {
     const q = r.request(), u = new URL(q.url()), auth = q.headers().authorization || '';
     if (q.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: cors });
@@ -97,6 +97,22 @@ async function mockOwn(page, video) {
     if (u.pathname === '/Items') return json(r, { TotalRecordCount: 50, Items: [...Array(Math.min(40, 50 - at)).keys()].map((i) => ({ Id: 'm' + (at + i), Name: 'Domácí film ' + (at + i), ProductionYear: 2001, ImageTags: { Primary: 'x' }, ProviderIds: at + i === 0 ? { Tmdb: '5555' } : {} })) });
     if (u.pathname.endsWith('/PlaybackInfo')) return json(r, { MediaSources: [u.pathname.includes('/m1/') ? { Id: 's', TranscodingUrl: '/film.webm?prevod=1' } : { Id: 's', SupportsDirectPlay: true }] });
     return json(r, {}, 404);
+  });
+  // web bez nabídky: film v údajích stránky, video značkou, placený titul, zakázaná stránka a mapa webu
+  await page.route('https://web.example/**', (r) => {
+    const u = new URL(r.request().url()), html = (b) => r.fulfill({ contentType: 'text/html', headers: cors, body: '<html><head><title>Web</title></head><body>' + b + '</body></html>' });
+    log.push('web ' + u.pathname);
+    const ld = (o) => '<script type="application/ld+json">' + JSON.stringify(o) + '</script>';
+    const film = (n, extra) => ld({ '@graph': [Object.assign({ '@type': 'Movie', name: n, datePublished: '2021-05-01', video: { '@type': 'VideoObject', contentUrl: '/v/' + encodeURIComponent(n) + '.webm' }, trailer: { '@type': 'VideoObject', name: 'Ukázka', contentUrl: '/v/ukazka.webm' } }, extra)] });
+    if (u.pathname.startsWith('/v/')) return r.fulfill({ contentType: 'video/webm', headers: cors, body: video });
+    if (u.pathname === '/robots.txt') return r.fulfill({ headers: cors, body: 'User-agent: *\nDisallow: /tajne\n' });
+    if (u.pathname === '/sitemap.xml') return r.fulfill({ contentType: 'text/xml', headers: cors, body: '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:video="http://www.google.com/schemas/sitemap-video/1.1"><url><loc>https://web.example/m</loc><video:video><video:title>Z mapy</video:title><video:content_loc>https://web.example/v/mapa.webm</video:content_loc></video:video></url></urlset>' });
+    if (u.pathname === '/') return html('<a href="/a"><img src="/x.png"></a><a href="/b">b</a><a href="/c">c</a><a href="/tajne/d">d</a><a href="/e">e</a><a href="https://jinde.example/">x</a>');
+    if (u.pathname === '/a') return html(film('Stíny nad Prahou'));
+    if (u.pathname === '/b') return html('<h1>Prosté video (1999)</h1><video><source src="/v/proste.webm"></video>');
+    if (u.pathname === '/c') return html(film('Placený', { isAccessibleForFree: false }));
+    if (u.pathname === '/e') return html('<iframe src="https://prehravac.example/1"></iframe>');
+    return r.fulfill({ status: 404, headers: cors, body: '' });
   });
   await page.route('https://seznam.example/filmy.m3u', (r) => r.fulfill({ headers: cors, body: '#EXTM3U\n#EXTINF:-1 tvg-logo="https://kino.example/Images/1" group-title="A, B",Film ze seznamu\nhttps://kino.example/film.webm\n#EXTINF:-1,Vadný\njavascript:alert(1)\n' }));
   await page.route('https://archive.org/**', (r) => {
@@ -134,7 +150,7 @@ async function addOwn(page, name, url, user) {
   await page.fill('[data-fid="set-own-url"]', url);
   if (user) { await page.fill('[data-fid="set-own-user"]', user); await page.fill('[data-fid="set-own-pass"]', 'tajne'); }
   await select(page, 'set-own-add');
-  await page.waitForSelector('[data-fid^="set-del-own"]');
+  await page.waitForSelector('[data-fid^="set-del-own"]', { timeout: 8000 });
   await select(page, 'nav-home');
   await page.waitForTimeout(600);
   return page.evaluate(() => { const t = document.querySelector('[data-fid^="tile-own"]'); return t && t.getAttribute('data-fid'); });
@@ -334,7 +350,7 @@ async function android(browser, base, video) {
       launch: (p) => { window.__a.push('launch ' + p); return true; }, openUrl: (u, p) => { window.__a.push('open ' + u); return true; }, exit: () => window.__a.push('exit') };
   });
   await mock(page, {});
-  await mockOwn(page, video);
+  const ownLog = await mockOwn(page, video);
   await page.goto(base + '/index.html');
   await page.waitForTimeout(1200);
   check('bez klíče jen uvítání', await page.evaluate(() => !!document.querySelector('[data-fid="need-keys"]') && document.querySelectorAll('#screen-home .row').length === 1));
@@ -368,6 +384,28 @@ async function android(browser, base, video) {
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT + '/m.png' });
   await page.evaluate(() => window.videotekaBack());
   check('Zpět zavře přehrávač', await page.evaluate(() => !document.querySelector('.player')));
+  await select(page, 'nav-settings');
+  await page.waitForTimeout(300);
+  await page.evaluate(() => document.querySelector('[data-fid^="set-del-own"]')._select());
+  await select(page, 'nav-home');
+  await page.waitForTimeout(500);
+  await addOwn(page, 'Webové kino', 'web.example');
+  check('web služby: nalezeny jen volně nabízené filmy', await page.evaluate(() => Array.prototype.map.call(document.querySelectorAll('.row[data-row="Webové kino"] .ctitle'), (e) => e.textContent).sort().join('|')) === 'Prosté video (1999) (1999)|Stíny nad Prahou (2021)|Z mapy',
+    await page.evaluate(() => Array.prototype.map.call(document.querySelectorAll('.row[data-row="Webové kino"] .ctitle'), (e) => e.textContent)));
+  check('web služby: robots.txt se respektuje', !ownLog.some((x) => x.includes('/tajne')) && ownLog.includes('web /e'), ownLog);
+  await page.evaluate(() => document.querySelector('.row[data-row="Webové kino"] .card')._select());
+  await page.waitForTimeout(700);
+  check('web služby: film se přehrává v aplikaci', await page.evaluate(() => { const v = document.querySelector('.player video'); return !!v && v.src.startsWith('https://web.example/v/') && v.currentTime > 0; }));
+  await page.evaluate(() => window.videotekaBack());
+  await page.unroute('https://web.example/**');
+  await page.route('https://web.example/**', (r) => r.abort());
+  await select(page, 'nav-settings');
+  await page.waitForTimeout(300);
+  await page.evaluate(() => document.querySelector('[data-fid^="set-scan-own"]')._select());
+  await page.waitForTimeout(600);
+  await select(page, 'nav-home');
+  await page.waitForTimeout(600);
+  check('web služby: při výpadku zůstane poslední nabídka', await page.evaluate(() => document.querySelectorAll('.row[data-row="Webové kino"] .ctitle').length) === 3);
   await select(page, 'nav-settings');
   await page.waitForTimeout(300);
   await page.evaluate(() => document.querySelector('[data-fid^="set-del-own"]')._select());

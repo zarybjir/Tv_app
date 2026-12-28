@@ -46,7 +46,8 @@ a jedním výběrem je otevírá v aplikaci příslušné služby.
 - Přímé otevření titulu v aplikaci služby (Android)
 - Vlastní služby přidané názvem a webovou adresou (*Nastavení → Služby*); filmy ze serveru
   Jellyfin, sbírek na archive.org a seznamů M3U se zobrazí v kategoriích, hledání i detailu
-  a přehrají přímo ve Videotéce, ostatní adresy se otevřou jako odkaz
+  a přehrají přímo ve Videotéce, u ostatních adres se projde web služby
+  a použijí se videa, která sám volně nabízí; bez nich se adresa otevře jako odkaz
 - Spárování telefonu s televizí a posílání titulů do televize
 - Automatické aktualizace
 
