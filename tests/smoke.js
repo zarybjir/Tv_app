@@ -75,6 +75,20 @@ const rows = (page) => page.evaluate(() => Array.prototype.map.call(document.que
 const active = (page) => page.evaluate(() => document.querySelector('.screen.active').id);
 const select = (page, fid) => page.evaluate((f) => { const e = document.querySelector('.screen.active [data-fid="' + f + '"]'); if (!e) return false; e._select(); return true; }, fid);
 
+// přidá vlastní službu v Nastavení → Služby a vrátí ID její dlaždice na domovské obrazovce
+async function addOwn(page, name, url) {
+  await select(page, 'nav-settings');
+  await page.waitForTimeout(300);
+  await select(page, 'set-tab-sluzby');
+  await page.fill('[data-fid="set-own-name"]', name);
+  await page.fill('[data-fid="set-own-url"]', url);
+  await select(page, 'set-own-add');
+  await page.waitForTimeout(200);
+  await select(page, 'nav-home');
+  await page.waitForTimeout(600);
+  return page.evaluate(() => { const t = document.querySelector('[data-fid^="tile-own"]'); return t && t.getAttribute('data-fid'); });
+}
+
 async function tv(browser, base) {
   console.log('Televize');
   const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
@@ -85,7 +99,9 @@ async function tv(browser, base) {
     localStorage.setItem('promitarna.watchlist', JSON.stringify([{ key: 'movie:9001', id: 9001, type: 'movie', title: 'Titul v seznamu', year: '2020', services: [] }]));
     window.__launched = [];
     window.tizen = { application: { getAppsInfo: (ok) => ok([{ id: 'org.tizen.netflix-app', name: 'Netflix' }]),
-      launch: (id, ok) => { window.__launched.push(id); if (ok) ok(); }, getCurrentApplication: () => ({ exit: () => {} }) } };
+      launch: (id, ok) => { window.__launched.push(id); if (ok) ok(); },
+      launchAppControl: (c, id, ok) => { window.__launched.push(id + ' ' + c.uri); if (ok) ok(); }, getCurrentApplication: () => ({ exit: () => {} }) },
+      ApplicationControl: function (op, uri) { this.uri = uri; } };
   });
   const calls = await mock(page, { tmdbKey: 'k', omdbKey: 'k' });
   await page.goto(base + '/index.html');
@@ -165,6 +181,26 @@ async function tv(browser, base) {
     await page.waitForTimeout(200);
     check('nastavení: karta ' + t, await page.evaluate(() => document.querySelectorAll('#screen-settings .scard').length > 0));
   }
+  // vlastní služba: psaní ovladačem, neplatná adresa, otevření v prohlížeči televize, odebrání
+  await select(page, 'set-tab-sluzby');
+  await select(page, 'set-own-name');
+  await page.keyboard.type('Test');
+  await page.keyboard.press('Escape');
+  check('vlastní služba: Zpět ukončí psaní a zůstane v nastavení', await active(page) === 'screen-settings' && await page.evaluate(() => document.activeElement.tagName !== 'INPUT' && document.querySelector('[data-fid="set-own-name"]').value === 'Test'));
+  await page.fill('[data-fid="set-own-url"]', 'ftp://neplatna');
+  await select(page, 'set-own-add');
+  check('vlastní služba: neplatná adresa se neuloží', await page.evaluate(() => !document.querySelector('[data-fid^="set-del-own"]')));
+  await select(page, 'nav-home');
+  const discBefore = calls.length;
+  const tile = await addOwn(page, 'Domácí server', 'http://192.168.1.10:8096/web');
+  check('vlastní služba: dlaždice', !!tile, tile);
+  await select(page, tile);
+  check('vlastní služba: otevře se v prohlížeči televize', await page.evaluate(() => window.__launched.includes('org.tizen.browser http://192.168.1.10:8096/web')), await page.evaluate(() => window.__launched));
+  check('vlastní služba nevstupuje do dotazů', !calls.slice(discBefore).some((c) => c.includes('own')));
+  await select(page, 'nav-settings');
+  await page.waitForTimeout(300);
+  await select(page, tile.replace('tile-', 'set-del-'));
+  check('vlastní služba: odebrání', await page.evaluate(() => !document.querySelector('[data-fid^="set-del-own"]') && !/own\d/.test(localStorage.getItem('promitarna.settings'))));
   check('bez chyb v konzoli', errs.length === 0, errs);
   await page.close();
 }
@@ -205,6 +241,12 @@ async function android(browser, base) {
   await page.evaluate(() => document.querySelector('#screen-detail .btn.play').click());
   await page.waitForTimeout(500);
   check('přehrání otevře titul ve službě', await page.evaluate(() => window.__a.some((x) => x.indexOf('open https://sluzba.example/title/') === 0)), await page.evaluate(() => window.__a));
+  await select(page, 'nav-home');
+  await page.waitForTimeout(500);
+  await select(page, await addOwn(page, 'Pokus', 'sluzba.example/pokus'));
+  check('vlastní služba se otevře odkazem', await page.evaluate(() => window.__a.includes('open https://sluzba.example/pokus')), await page.evaluate(() => window.__a));
+  await page.evaluate(() => document.querySelector('.card[data-fid^="tr-"]').click());
+  await page.waitForTimeout(800);
   check('tlačítka Zpět a Domů v detailu', await page.evaluate(() => !!document.querySelector('#screen-detail [data-fid="nav-back"]') && !!document.querySelector('#screen-detail [data-fid="nav-home"]')));
   check('bez chyb v konzoli', errs.length === 0, errs);
   await ctx.close();
@@ -234,6 +276,8 @@ async function web(browser, base) {
   check('kategorie', r.includes('Krimi'), r);
   await page.evaluate(() => document.querySelector('[data-fid="tile-netflix"]').click());
   check('dlaždice otevře web služby', await page.evaluate(() => window.__opened.includes('https://www.netflix.com/')), await page.evaluate(() => window.__opened));
+  await select(page, await addOwn(page, 'Pokus', 'sluzba.example/pokus'));
+  check('vlastní služba se otevře odkazem', await page.evaluate(() => window.__opened.includes('https://sluzba.example/pokus')), await page.evaluate(() => window.__opened));
   await page.evaluate(() => document.querySelector('.card[data-fid^="tr-"]').click());
   await page.waitForTimeout(1500);
   await page.evaluate(() => { window.__opened = []; document.querySelector('#screen-detail .btn.play').click(); });

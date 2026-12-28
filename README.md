@@ -44,6 +44,7 @@ a jedním výběrem je otevírá v aplikaci příslušné služby.
 - Nově přidané a brzy odcházející tituly, kalendář nových dílů
 - Seznam Chci vidět, skrývání zhlédnutých a nezajímavých titulů
 - Přímé otevření titulu v aplikaci služby (Android)
+- Vlastní služby přidané názvem a webovou adresou (*Nastavení → Služby*); otevírají se z domovské obrazovky
 - Spárování telefonu s televizí a posílání titulů do televize
 - Automatické aktualizace
 

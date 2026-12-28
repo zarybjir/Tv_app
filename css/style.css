@@ -221,6 +221,11 @@ html, body {
 .scard { background: #141821; border-radius: 20px; padding: 24px 30px 12px; margin-bottom: 20px; }
 .scard-title { font-size: 32px; font-weight: 700; margin-bottom: 6px; display: flex; align-items: center; }
 .scard-title .stname { flex: 1; }
+.scard .minput {
+  display: block; box-sizing: border-box; width: 100%; margin-bottom: 14px; padding: 16px 22px; border: 0; outline: 0;
+  border-radius: 14px; background: #0b0d12; color: #f2f4f8; font-size: 28px; font-family: inherit;
+}
+.scard .minput.focus { box-shadow: 0 0 0 4px #ffffff; }
 .scard-title .btn.chip { margin: 0; font-size: 22px; padding: 10px 20px; }
 .scard-title .sdot { display: inline-block; width: 20px; height: 20px; border-radius: 10px; margin-right: 16px; vertical-align: middle; }
 .scard-desc { color: #9aa3b5; font-size: 23px; line-height: 32px; margin-bottom: 14px; }

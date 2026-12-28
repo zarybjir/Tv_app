@@ -70,6 +70,21 @@
   function enabledServices() { return SERVICES.filter(function (s) { return svcSettings(s).enabled; }); }
   function serviceById(id) { return SERVICES.filter(function (s) { return s.id === id; })[0]; }
 
+  // Vlastní služby (název a adresa) jsou mimo SERVICES: jen se otevírají, do katalogu a dotazů nevstupují.
+  var OWN_COLORS = [['#0f766e', '#042f2b'], ['#b45309', '#3b1a03'], ['#be185d', '#3d0720'], ['#4d7c0f', '#182805'], ['#475569', '#11161d']];
+  function ownServices() {
+    return (settings._own || []).map(function (o) {
+      return { id: o.id, own: true, name: o.name, short: o.name.slice(0, 2).toUpperCase(), web: o.url,
+        colors: OWN_COLORS[o.color % OWN_COLORS.length], providers: [], appIds: [], match: /^\b$/ };
+    });
+  }
+  // doplní chybějící https://; vrátí null, když to není webová adresa
+  function ownUrl(text) {
+    var u = text.trim();
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = 'https://' + u;
+    return /^https?:\/\/[^\s\/.:]+([.:][^\s]+)$/i.test(u) ? u : null;
+  }
+
   // ------------------------------------------------------------------ DOM pomocníci
   function h(tag, attrs, children) {
     var el = document.createElement(tag);
@@ -1134,12 +1149,14 @@
     if (ANDROID) {
       var pkg = androidPackage(service);
       if (pkg && ANDROID.launch(pkg)) return;
+      if (service.own) { if (!ANDROID.openUrl(service.web, '')) toast(service.name + ' se nepodařilo otevřít.'); return; }
       toast(service.name + ' v telefonu není nainstalován – otevírá se Google Play.');
       ANDROID.openUrl('https://play.google.com/store/apps/details?id=' + ((service.android || [])[0] || ''), '');
       return;
     }
     if (!IS_TV) { toast('V televizi by se nyní spustila aplikace ' + service.name + '.'); return; }
     var ids = candidateIds(service), i = 0, errs = [];
+    if (service.own && !ids.length) { openTvBrowser(service); return; }
     var mode = launchMode(service);
     toast(hint || 'Spouští se ' + service.name + '…');
     function fail(id, e) { errs.push(id + ': ' + ((e && (e.name || e.message)) || 'chyba')); tryNext(); }
@@ -1160,6 +1177,17 @@
       } catch (e) { fail(id, e); }
     }
     tryNext();
+  }
+
+  // vlastní služba bez aplikace v televizi: adresa se otevře v prohlížeči televize
+  function openTvBrowser(service) {
+    var fail = function () { toast(service.name + ' se v prohlížeči televize nepodařilo otevřít.'); };
+    toast('Otevírá se ' + service.name + '…');
+    try {
+      window.tizen.application.launchAppControl(
+        new window.tizen.ApplicationControl('http://tizen.org/appcontrol/operation/view', service.web, null, null, []),
+        'org.tizen.browser', afterLaunch, fail, null);
+    } catch (e) { fail(); }
   }
 
   // Stará televize má málo paměti: Netflix apod. se nemusí rozběhnout, když Videotéka
@@ -1820,11 +1848,11 @@
     // dlaždice služeb
     var tiles = h('div', { class: 'hscroll' });
     var first = null;
-    SERVICES.forEach(function (s) {
+    SERVICES.concat(ownServices()).forEach(function (s) {
       var st = svcSettings(s);
       if (!st.enabled) return;
       var state = null;
-      if (IS_TV && !st.appId && !detectedApp(s)) state = h('div', { class: 'tstate', text: 'nenalezeno v TV' });
+      if (IS_TV && !s.own && !st.appId && !detectedApp(s)) state = h('div', { class: 'tstate', text: 'nenalezeno v TV' });
       var t = h('div', {
         class: 'tile focusable', style: gradient(s), 'data-fid': 'tile-' + s.id,
         onselect: function () { launchService(s); }
@@ -2480,6 +2508,37 @@
           ])
         ]));
       });
+      ownServices().forEach(function (s) {
+        var st = svcSettings(s), d = detectedApp(s);
+        add(scard([h('span', { class: 'sdot', style: 'background:' + s.colors[0] }), h('span', { class: 'stname', text: s.name })], s.web, [
+          sline(null, [
+            WEB ? null : sbtn('set-app-' + s.id, 'Aplikace: ' + (st.appId ? (st.appName || st.appId) : d ? d.name : 'prohlížeč'), function () { go('picker', { service: s }); }),
+            sbtn('set-test-' + s.id, 'Vyzkoušet', function () { launchService(s); }),
+            sbtn('set-del-' + s.id, 'Odebrat', function () {
+              settings._own = settings._own.filter(function (o) { return o.id !== s.id; });
+              delete settings[s.id];
+              save('settings', settings);
+              toast('Odebráno: ' + s.name);
+              refreshSettings('set-own-add');
+            })
+          ])
+        ]));
+      });
+      var ownInput = function (fid, hint, max) {
+        var inp = h('input', { class: 'minput focusable', type: 'text', 'data-fid': fid, placeholder: hint, maxlength: max, autocomplete: 'off', spellcheck: 'false' });
+        inp._select = function () { inp.focus(); };
+        return inp;
+      };
+      var ownName = ownInput('set-own-name', 'Název', 20), ownAddr = ownInput('set-own-url', 'Webová adresa', 300);
+      add(scard('Vlastní služba', null, [ownName, ownAddr, sline(null, [sbtn('set-own-add', 'Přidat službu', function () {
+        var name = ownName.value.trim(), url = ownUrl(ownAddr.value);
+        if (!name || !url) { toast(name ? 'Webová adresa není platná.' : 'Je potřeba vyplnit název.'); return; }
+        var list = settings._own || [], t = Date.now();
+        settings._own = list.concat([{ id: 'own' + t, name: name, url: url, color: list.length }]);
+        save('settings', settings);
+        toast('Přidáno: ' + name);
+        refreshSettings('set-test-own' + t);
+      }, 'primary')])]));
     }
 
     // ---------------------------------------------------------------- Klíče
@@ -3309,7 +3368,8 @@
   document.addEventListener('keydown', function (e) {
     stopHomeRestore();
     if (e.target && e.target.tagName === 'INPUT') {
-      if (e.keyCode === KEY.ENTER) e.target.blur();
+      // 65376 a 65385: Hotovo a Zrušit na klávesnici televize
+      if ([KEY.ENTER, KEY.BACK, KEY.ESC, 65376, 65385].indexOf(e.keyCode) >= 0) { e.target.blur(); e.preventDefault(); }
       return;
     }
     if (currentScreen && currentScreen.onKey && currentScreen.onKey(e.keyCode)) { e.preventDefault(); return; }
