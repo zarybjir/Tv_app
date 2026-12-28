@@ -1,7 +1,7 @@
 {
-  "version": "1.35.0",
+  "version": "1.36.0",
   "minShell": 1,
-  "notes": "V Nastavení → Služby lze přidat vlastní službu podle názvu a webové adresy.",
+  "notes": "Vlastní služba může zobrazit své filmy na domovské obrazovce a přehrát je přímo ve Videotéce (Jellyfin, archive.org, seznam M3U).",
   "files": [
     "css/style.css",
     "js/services.js",

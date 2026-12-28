@@ -606,6 +606,20 @@ html.mobile, html.mobile body { width: 100%; height: 100%; font-size: 16px; }
 @media (min-width: 1100px) { .trailer-frame { padding-top: 0; height: 70vh; } .trailer-title { font-size: 22px; text-align: center; } .trailer-actions .btn { font-size: 20px; } }
 @media (orientation: landscape) and (max-height: 500px) { .trailer { padding: 6px 16px; } .trailer-title { display: none; } .trailer-frame { padding-top: 0; height: 78vh; max-width: 139vh; } .trailer-actions { margin-top: 6px; } .trailer-actions .btn { padding: 6px 14px; } }
 
+/* ---------- přehrávač vlastní služby ---------- */
+.player { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 60; background: #000; }
+.player video { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.player .pbar { position: absolute; left: 0; right: 0; bottom: 0; padding: 40px 96px 60px; background: rgba(5,6,9,.8); transition: opacity .3s; }
+.player.idle .pbar { opacity: 0; }
+.player .ptitle { font-size: 32px; font-weight: 700; }
+.player .ptitle span { float: right; font-weight: 400; color: #c9cfdb; }
+.player .ptrack { height: 8px; margin-top: 22px; border-radius: 4px; background: #2c3546; overflow: hidden; }
+.player .pfill { width: 0; height: 8px; background: #ffcc4d; }
+.player video[controls] + .pbar { top: 0; bottom: auto; padding: 14px 16px; display: flex; align-items: center; }
+.player video[controls] + .pbar .ptitle { flex: 1; font-size: 17px; }
+.player .btn { font-size: 15px; padding: 10px 18px; border-radius: 12px; cursor: pointer; }
+html.mobile .player { top: env(safe-area-inset-top); }
+
 /* ---------- telefon s výřezem (iPhone) a webová verze ---------- */
 html.mobile body { padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); box-sizing: border-box; }
 .mobile .vscroll { padding-bottom: env(safe-area-inset-bottom); }

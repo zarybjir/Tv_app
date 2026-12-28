@@ -74,14 +74,14 @@
   var OWN_COLORS = [['#0f766e', '#042f2b'], ['#b45309', '#3b1a03'], ['#be185d', '#3d0720'], ['#4d7c0f', '#182805'], ['#475569', '#11161d']];
   function ownServices() {
     return (settings._own || []).map(function (o) {
-      return { id: o.id, own: true, name: o.name, short: o.name.slice(0, 2).toUpperCase(), web: o.url,
+      return { id: o.id, own: true, name: o.name, short: o.name.slice(0, 2).toUpperCase(), web: o.url, src: o,
         colors: OWN_COLORS[o.color % OWN_COLORS.length], providers: [], appIds: [], match: /^\b$/ };
     });
   }
-  // doplní chybějící https://; vrátí null, když to není webová adresa
+  // doplní chybějící https:// (u domácí adresy s portem http://); vrátí null, když to není webová adresa
   function ownUrl(text) {
     var u = text.trim();
-    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = 'https://' + u;
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = (/^[^\/]+:\d+(\/|$)/.test(u) ? 'http://' : 'https://') + u;
     return /^https?:\/\/[^\s\/.:]+([.:][^\s]+)$/i.test(u) ? u : null;
   }
 
@@ -279,7 +279,7 @@
     updateToTop();
   }
 
-  var LIST_SCREENS = ['search', 'grid', 'person', 'calendar'];
+  var LIST_SCREENS = ['search', 'grid', 'person', 'calendar', 'own'];
   function back() {
     if (closeTrailer()) return;
     if (!history.length) { exitApp(); return; }
@@ -347,6 +347,8 @@
   var trailerEl = null;
   function closeTrailer() {
     if (!trailerEl) return false;
+    var v = trailerEl.querySelector('video');
+    if (v) { v.pause(); v.removeAttribute('src'); v.load(); } // uvolní dekodér a ukončí stahování
     trailerEl.parentNode.removeChild(trailerEl);
     trailerEl = null;
     return true;
@@ -378,6 +380,56 @@
     ]);
     trailerEl.addEventListener('click', function (e) { if (e.target === trailerEl) closeTrailer(); });
     document.body.appendChild(trailerEl);
+  }
+
+  // ----- přehrávač videa z vlastní služby; v televizi má vlastní lištu, jinde ovládání prohlížeče
+  function showPlayer(url, title) {
+    closeTrailer();
+    var v = h('video', { src: url, autoplay: 'true', playsinline: 'true' });
+    var time = h('span'), fill = h('div', { class: 'pfill' });
+    var bar = h('div', { class: 'pbar' }, [h('div', { class: 'ptitle' }, [title, time]), IS_TV ? h('div', { class: 'ptrack' }, [fill]) : null]);
+    var box = h('div', { class: 'player' }, [v, bar]);
+    if (!IS_TV) {
+      v.controls = true;
+      var x = h('div', { class: 'btn', text: 'Zavřít' });
+      x.addEventListener('click', function (e) { e.stopPropagation(); closeTrailer(); });
+      bar.appendChild(x);
+    }
+    var hide = null;
+    var fmt = function (t) { var m = Math.floor(t / 60); return m + ':' + ('0' + Math.floor(t % 60)).slice(-2); };
+    box._wake = function () {
+      box.classList.remove('idle');
+      clearTimeout(hide);
+      hide = setTimeout(function () { if (!v.paused) box.classList.add('idle'); }, 4000);
+    };
+    v.addEventListener('timeupdate', function () {
+      if (!IS_TV || !isFinite(v.duration)) return;
+      time.textContent = fmt(v.currentTime) + ' / ' + fmt(v.duration);
+      fill.style.width = (100 * v.currentTime / v.duration) + '%';
+    });
+    ['play', 'pause'].forEach(function (ev) { v.addEventListener(ev, box._wake); });
+    ['mousemove', 'touchstart'].forEach(function (ev) { box.addEventListener(ev, box._wake); });
+    v.addEventListener('ended', function () { if (trailerEl === box) closeTrailer(); });
+    v.addEventListener('error', function () {
+      if (trailerEl !== box) return;
+      closeTrailer();
+      toast('Video se nepodařilo přehrát.');
+    });
+    trailerEl = box;
+    document.body.appendChild(box);
+    box._wake();
+  }
+  // klávesy při přehrávání: OK pozastaví, šipky do stran posouvají o 10 s, Zpět zavře
+  function playerKey(code) {
+    var v = trailerEl && trailerEl.querySelector('video');
+    if (!v) return false;
+    var seek = code === KEY.RIGHT || code === 417 ? 10 : code === KEY.LEFT || code === 412 ? -10 : 0;
+    if ([KEY.BACK, KEY.ESC, KEY.BACKSPACE, 413].indexOf(code) >= 0) { closeTrailer(); return true; }
+    if (seek) v.currentTime = Math.max(0, Math.min(v.currentTime + seek, isFinite(v.duration) ? v.duration - 1 : Infinity));
+    else if (code === 415 || ((code === KEY.ENTER || code === 10252) && v.paused)) { var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); }
+    else if (code === 19 || code === KEY.ENTER || code === 10252) v.pause();
+    trailerEl._wake();
+    return true;
   }
 
   function exitApp() {
@@ -1855,7 +1907,7 @@
       if (IS_TV && !s.own && !st.appId && !detectedApp(s)) state = h('div', { class: 'tstate', text: 'nenalezeno v TV' });
       var t = h('div', {
         class: 'tile focusable', style: gradient(s), 'data-fid': 'tile-' + s.id,
-        onselect: function () { launchService(s); }
+        onselect: function () { if (s.own && s.src.kind) go('own', { service: s }); else launchService(s); }
       }, [h('div', { class: 'tbig', text: s.short }), state, h('div', { class: 'tname', text: s.name })]);
       if (!first) first = t;
       tiles.appendChild(t);
@@ -1863,6 +1915,7 @@
     var leavingWl = watchlist.filter(function (w) { return leavingTs(w.key); });
     if (leavingWl.length) body.appendChild(leavingBanner(leavingWl));
     body.appendChild(row('Služby', null, tiles));
+    ownServices().forEach(function (s) { if (s.src.kind) body.appendChild(ownRow(s)); });
     if (!CFG.tmdbKey && MOBILE) {
       body.appendChild(h('div', { class: 'banner focusable', 'data-fid': 'need-keys', onselect: function () { settingsTab = 'klice'; go('settings'); } },
         [h('b', { text: 'Videotéka potřebuje klíč TMDB. ' }), 'Klíč je zdarma. Klepnutím se otevře Nastavení → Klíče s odkazem a postupem u každého klíče.']));
@@ -2510,7 +2563,7 @@
       });
       ownServices().forEach(function (s) {
         var st = svcSettings(s), d = detectedApp(s);
-        add(scard([h('span', { class: 'sdot', style: 'background:' + s.colors[0] }), h('span', { class: 'stname', text: s.name })], s.web, [
+        add(scard([h('span', { class: 'sdot', style: 'background:' + s.colors[0] }), h('span', { class: 'stname', text: s.name })], s.web + (s.src.kind ? ' · filmy v aplikaci' : ' · jen odkaz'), [
           sline(null, [
             WEB ? null : sbtn('set-app-' + s.id, 'Aplikace: ' + (st.appId ? (st.appName || st.appId) : d ? d.name : 'prohlížeč'), function () { go('picker', { service: s }); }),
             sbtn('set-test-' + s.id, 'Vyzkoušet', function () { launchService(s); }),
@@ -2530,14 +2583,22 @@
         return inp;
       };
       var ownName = ownInput('set-own-name', 'Název', 20), ownAddr = ownInput('set-own-url', 'Webová adresa', 300);
-      add(scard('Vlastní služba', null, [ownName, ownAddr, sline(null, [sbtn('set-own-add', 'Přidat službu', function () {
+      var ownUser = ownInput('set-own-user', 'Uživatel (jen Jellyfin)', 100), ownPass = ownInput('set-own-pass', 'Heslo (jen Jellyfin)', 200);
+      ownPass.type = 'password';
+      var ownBusy = false;
+      add(scard('Vlastní služba', 'Filmy se načtou ze serveru Jellyfin, ze sbírky na archive.org a ze seznamu videí M3U. Jiná adresa se přidá jako odkaz.', [ownName, ownAddr, ownUser, ownPass, sline(null, [sbtn('set-own-add', 'Přidat službu', function () {
         var name = ownName.value.trim(), url = ownUrl(ownAddr.value);
         if (!name || !url) { toast(name ? 'Webová adresa není platná.' : 'Je potřeba vyplnit název.'); return; }
-        var list = settings._own || [], t = Date.now();
-        settings._own = list.concat([{ id: 'own' + t, name: name, url: url, color: list.length }]);
-        save('settings', settings);
-        toast('Přidáno: ' + name);
-        refreshSettings('set-test-own' + t);
+        if (ownBusy) return;
+        ownBusy = true;
+        toast('Zjišťování nabídky…');
+        detectOwn(url, ownUser.value.trim(), ownPass.value).then(function (src) {
+          var list = settings._own || [], t = Date.now();
+          settings._own = list.concat([Object.assign({ id: 'own' + t, name: name, url: url, color: list.length }, src)]);
+          save('settings', settings);
+          toast('Přidáno: ' + name + (src.kind ? '' : ' · jen odkaz, služba nabídku nezpřístupňuje'));
+          if (currentScreen === screens.settings) refreshSettings('set-test-own' + t);
+        }).catch(function (e) { ownBusy = false; toast(e.message); });
       }, 'primary')])]));
     }
 
@@ -2656,6 +2717,161 @@
 
     wrap.appendChild(h('div', { style: 'height:' + (MOBILE ? 40 : 160) + 'px' }));
     return first;
+  });
+
+  // ------------------------------------------------------------------ VLASTNÍ SLUŽBY S NABÍDKOU
+  // Služba, která svou nabídku sama zpřístupňuje, se pozná při přidání (`kind`):
+  // jf = server Jellyfin, ia = sbírka na archive.org, m3u = seznam videí. Ostatní zůstanou odkazem.
+  var OWN_PAGE = 40;
+  function ownFetch(url, opts, asText) {
+    return new Promise(function (ok, fail) {
+      setTimeout(function () { fail(new Error('Služba neodpovídá.')); }, 12000);
+      fetch(url, opts || {}).then(function (r) {
+        if (!r.ok) throw new Error(r.status === 401 ? 'Přihlášení ke službě neplatí.' : 'Služba hlásí chybu ' + r.status + '.');
+        return asText ? r.text() : r.json();
+      }).then(ok, function (e) { fail(e.name === 'TypeError' ? new Error('Ke službě se nelze připojit.') : e); });
+    });
+  }
+  function jfHeaders(token) {
+    var dev = load('deviceId', '');
+    if (!dev) { dev = 'v' + Date.now() + Math.floor(Math.random() * 1e6); save('deviceId', dev); }
+    return { 'Content-Type': 'application/json', Authorization: 'MediaBrowser Client="Videoteka", Device="Videoteka", DeviceId="' + dev + '", Version="1"' +
+      (token ? ', Token="' + token + '"' : '') };
+  }
+  function parseM3u(text, base) {
+    var out = [], info = null;
+    text.split(/\r?\n/).forEach(function (l) {
+      l = l.trim();
+      if (/^#EXTINF/.test(l)) {
+        var logo = /tvg-logo="([^"]*)"/.exec(l);
+        info = { title: l.replace(/"[^"]*"/g, '').replace(/^[^,]*,/, '').trim(), img: logo && logo[1] };
+      } else if (l && l.charAt(0) !== '#') {
+        var u = null;
+        try { u = new URL(l, base).href; } catch (e) { /* vadný řádek */ }
+        if (u && /^https?:/.test(u)) out.push({ id: String(out.length), title: (info && info.title) || u.split('/').pop(), img: info && info.img, url: u });
+        info = null;
+      }
+    });
+    return out;
+  }
+  // vrátí údaje k uložení ({ kind, … }), {} pro pouhý odkaz; chyba = službu nelze přidat
+  function detectOwn(url, user, pass) {
+    var ia = /^https?:\/\/(?:www\.)?archive\.org\/?(?:details\/([\w.-]+))?/i.exec(url);
+    if (ia) {
+      var coll = ia[1] || 'feature_films';
+      return ownFetch('https://archive.org/metadata/' + coll).then(function (j) {
+        return j.metadata && j.metadata.mediatype === 'collection' ? { kind: 'ia', coll: coll } : {};
+      });
+    }
+    if (/\.m3u8?(\?|$)/i.test(url)) {
+      return ownFetch(url, null, true).then(function (t) { return /^\s*#EXTM3U/.test(t) && !/#EXT-X-/.test(t) ? { kind: 'm3u' } : {}; });
+    }
+    var base = url.replace(/[?#].*$/, '').replace(/\/web(\/.*)?$/, '').replace(/\/+$/, '');
+    return ownFetch(base + '/System/Info/Public').then(function (j) { return !!j && /jellyfin/i.test(j.ProductName || ''); }, function () { return false; }).then(function (jf) {
+      if (!jf) return {};
+      if (!user) throw new Error('Pro server Jellyfin je potřeba vyplnit uživatele a heslo.');
+      return ownFetch(base + '/Users/AuthenticateByName', { method: 'POST', headers: jfHeaders(), body: JSON.stringify({ Username: user, Pw: pass }) })
+        .then(function (a) { return { kind: 'jf', base: base, token: a.AccessToken, uid: a.User.Id }; });
+    });
+  }
+  // stránka nabídky: { items: [{ id, title, year, img, url }], more }
+  function ownPage(o, page) {
+    var from = (page - 1) * OWN_PAGE;
+    if (o.kind === 'jf') {
+      return ownFetch(o.base + '/Items?userId=' + o.uid + '&recursive=true&includeItemTypes=Movie&sortBy=DateCreated&sortOrder=Descending&limit=' + OWN_PAGE + '&startIndex=' + from,
+        { headers: jfHeaders(o.token) }).then(function (j) {
+        return { more: from + OWN_PAGE < j.TotalRecordCount, items: (j.Items || []).map(function (m) {
+          return { id: m.Id, title: m.Name, year: m.ProductionYear, img: m.ImageTags && m.ImageTags.Primary ? o.base + '/Items/' + m.Id + '/Images/Primary?maxWidth=342' : null };
+        }) };
+      });
+    }
+    if (o.kind === 'ia') {
+      return ownFetch('https://archive.org/advancedsearch.php?q=' + encodeURIComponent('collection:(' + o.coll + ') AND mediatype:(movies) AND format:("h.264" OR "MPEG4" OR "512Kb MPEG4")') +
+        '&fl[]=identifier&fl[]=title&fl[]=year&sort[]=' + encodeURIComponent('downloads desc') + '&rows=' + OWN_PAGE + '&page=' + page + '&output=json').then(function (j) {
+        return { more: from + OWN_PAGE < j.response.numFound, items: j.response.docs.map(function (d) {
+          return { id: d.identifier, title: String(d.title || d.identifier), year: d.year, img: 'https://archive.org/services/img/' + d.identifier };
+        }) };
+      });
+    }
+    return ownFetch(o.url, null, true).then(function (t) {
+      var all = parseM3u(t, o.url);
+      return { more: from + OWN_PAGE < all.length, items: all.slice(from, from + OWN_PAGE) };
+    });
+  }
+  function ownVideoUrl(o, it) {
+    if (it.url) return Promise.resolve(it.url);
+    if (o.kind === 'ia') {
+      return ownFetch('https://archive.org/metadata/' + it.id).then(function (j) {
+        var f = (j.files || []).filter(function (x) { return /\.mp4$/i.test(x.name); })
+          .sort(function (a, b) { return (/^h\.264/i.test(b.format) ? 1 : 0) - (/^h\.264/i.test(a.format) ? 1 : 0); })[0];
+        if (!f) throw new Error('Titul nemá video, které lze přehrát.');
+        return 'https://archive.org/download/' + it.id + '/' + f.name.split('/').map(encodeURIComponent).join('/');
+      });
+    }
+    // Jellyfin: co zařízení neumí přehrát přímo, server převede do H.264
+    var hls = IS_TV || !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl');
+    var profile = { MaxStreamingBitrate: 20000000,
+      DirectPlayProfiles: [{ Type: 'Video', Container: 'mp4,m4v', VideoCodec: 'h264', AudioCodec: 'aac,mp3' }],
+      TranscodingProfiles: [{ Type: 'Video', Context: 'Streaming', Container: hls ? 'ts' : 'mp4', Protocol: hls ? 'hls' : 'http', VideoCodec: 'h264', AudioCodec: 'aac' }] };
+    return ownFetch(o.base + '/Items/' + it.id + '/PlaybackInfo?userId=' + o.uid, { method: 'POST', headers: jfHeaders(o.token), body: JSON.stringify({ DeviceProfile: profile }) }).then(function (j) {
+      var m = (j.MediaSources || [])[0];
+      if (m && m.SupportsDirectPlay) return o.base + '/Videos/' + it.id + '/stream?static=true&mediaSourceId=' + m.Id + '&api_key=' + o.token;
+      if (m && m.TranscodingUrl) return o.base + m.TranscodingUrl;
+      throw new Error('Titul nemá video, které lze přehrát.');
+    });
+  }
+  function ownCard(s, it) {
+    return h('div', { class: 'card focusable', 'data-fid': s.id + '-' + it.id, onselect: function () {
+      toast('Načítání: ' + it.title);
+      var from = currentScreen;
+      ownVideoUrl(s.src, it).then(function (url) { if (currentScreen === from) showPlayer(url, it.title); }).catch(function (e) { toast(e.message); });
+    } }, [
+      h('div', { class: 'poster' }, [it.img ? h('img', { src: it.img, alt: '' }) : h('div', { class: 'ph', text: it.title })]),
+      h('div', { class: 'ctitle', text: it.title + (it.year ? ' (' + it.year + ')' : '') })
+    ]);
+  }
+  // řádek na domovské obrazovce
+  function ownRow(s) {
+    var r = h('div', { class: 'hscroll' }, [h('div', { class: 'card loading' }, [h('div', { class: 'poster' })])]);
+    var el = row(s.name, null, r);
+    var note = function (t) { el.replaceChild(h('div', { class: 'note', text: t }), r); };
+    ownPage(s.src, 1).then(function (p) {
+      if (!p.items.length) { note('Služba nenabízí žádné filmy.'); return; }
+      clear(r);
+      p.items.slice(0, 24).forEach(function (it) { r.appendChild(ownCard(s, it)); });
+      r.appendChild(h('div', { class: 'card morecard focusable', 'data-fid': s.id + '-more', onselect: function () { go('own', { service: s }); } },
+        [h('div', { class: 'poster' }, [h('div', { class: 'ph', text: 'Zobrazit vše ›' })])]));
+      restorePendingFocus();
+      reapplyHomeScroll();
+    }).catch(function (e) { note(e.message); });
+    return el;
+  }
+  defineScreen('own', function (root, params) {
+    clear(root);
+    var s = params.service, page = 0, busy = false, done = false, count = 0;
+    root.appendChild(topbar([]));
+    var grid = h('div', { class: 'grid' }), status = h('div', { class: 'sinfo gridstatus' });
+    var sc = h('div', { class: 'vscroll gridscreen' }, [h('div', { class: 'gridhead' }, [h('span', { class: 'gtitle', text: s.name })]), grid, status]);
+    root.appendChild(sc);
+    function more() {
+      if (busy || done) return;
+      busy = true;
+      status.textContent = 'Načítání…';
+      ownPage(s.src, ++page).then(function (p) {
+        busy = false;
+        done = !p.more;
+        p.items.forEach(function (it) {
+          var c = ownCard(s, it), idx = count++;
+          c._focus = function () { if (idx >= count - 14) more(); };
+          grid.appendChild(c);
+        });
+        status.textContent = done ? (count ? 'Zobrazeny všechny tituly (' + count + ').' : 'Služba nenabízí žádné filmy.') : '';
+        if (page === 1 && count && currentScreen === screens.own) setFocus(grid.firstChild);
+      }).catch(function (e) { busy = false; done = true; status.textContent = e.message; });
+    }
+    sc.addEventListener('scroll', function () { if (sc.scrollTop + sc.clientHeight > sc.scrollHeight - 800) more(); });
+    more();
+    return null;
   });
 
   // ------------------------------------------------------------------ CELÁ KATEGORIE
@@ -3372,6 +3588,7 @@
       if ([KEY.ENTER, KEY.BACK, KEY.ESC, 65376, 65385].indexOf(e.keyCode) >= 0) { e.target.blur(); e.preventDefault(); }
       return;
     }
+    if (playerKey(e.keyCode)) { e.preventDefault(); return; }
     if (currentScreen && currentScreen.onKey && currentScreen.onKey(e.keyCode)) { e.preventDefault(); return; }
     switch (e.keyCode) {
       case KEY.RED: quickHide('skip'); break;
@@ -3433,6 +3650,9 @@
       try {
         ['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow'].forEach(function (k) { window.tizen.tvinputdevice.registerKey(k); });
       } catch (e) { /* starší TV */ }
+      ['MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaStop', 'MediaRewind', 'MediaFastForward'].forEach(function (k) {
+        try { window.tizen.tvinputdevice.registerKey(k); } catch (e) { /* ovladač klávesu nemá */ }
+      });
     }
     go('home');
     var fb = load('pendingFb', null);
